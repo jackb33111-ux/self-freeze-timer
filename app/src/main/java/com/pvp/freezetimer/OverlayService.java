@@ -166,7 +166,7 @@ public class OverlayService extends Service {
         rootView.addView(header);
 
         statusText = new TextView(this);
-        statusText.setText("AUTO: WATCHING");
+        statusText.setText("WATCHING [0]");
         statusText.setTextColor(Color.GREEN);
         statusText.setTextSize(15);
         statusText.setTypeface(null, Typeface.BOLD);
@@ -178,7 +178,7 @@ public class OverlayService extends Service {
         attachDrag(dragHandle, wrapperView, params);
         windowManager.addView(wrapperView, params);
 
-        // 2. Bigger Character Scan Box (220x220 px)
+        // 2. Scan Box (220x220 px)
         scanParams = new WindowManager.LayoutParams(
                 BOX_SIZE,
                 BOX_SIZE,
@@ -191,7 +191,7 @@ public class OverlayService extends Service {
 
         scanBoxView = new FrameLayout(this);
         GradientDrawable border = new GradientDrawable();
-        border.setColor(Color.parseColor("#2200FFFF"));
+        border.setColor(Color.parseColor("#1100FFFF"));
         border.setStroke(4, Color.parseColor("#AA00FFFF"));
         scanBoxView.setBackground(border);
 
@@ -300,7 +300,6 @@ public class OverlayService extends Service {
             int endY = startY + BOX_SIZE;
 
             int icePixelCount = 0;
-            // Sample every 3rd pixel inside the 220x220 box (~5,300 samples)
             for (int y = startY; y < endY; y += 3) {
                 int rowOffset = y * rowStride;
                 for (int x = startX; x < endX; x += 3) {
@@ -309,13 +308,21 @@ public class OverlayService extends Service {
                     int g = buffer.get(idx + 1) & 0xFF;
                     int b = buffer.get(idx + 2) & 0xFF;
 
-                    if (b > 215 && g > 175 && r < 120 && (b - r) > 120) {
+                    // Matches cool silver-white / pale grey OSRS Ice Barrage block (b >= r, neutral tint)
+                    if (r > 165 && g > 170 && b > 175 && b >= r && (b - r) < 35 && Math.abs(r - g) < 20) {
                         icePixelCount++;
                     }
                 }
             }
 
-            if (icePixelCount > 450) {
+            if (!isBoxLocked) {
+                statusText.setText("WATCHING [" + icePixelCount + "]");
+            } else {
+                statusText.setText("AUTO: WATCHING");
+            }
+
+            // Trigger when a solid ice block fills a good portion of the scan box
+            if (icePixelCount >= 350) {
                 consecutiveHits++;
                 if (consecutiveHits >= 2) {
                     consecutiveHits = 0;
