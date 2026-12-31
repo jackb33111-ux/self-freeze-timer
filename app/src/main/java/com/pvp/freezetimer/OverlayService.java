@@ -54,6 +54,7 @@ public class OverlayService extends Service {
     private boolean isFrozenOrImmune = false;
     private boolean isBoxLocked = false;
     private int consecutiveHits = 0;
+    private float baselineCount = -1f;
 
     private static final int BOX_SIZE = 220;
     private WindowManager.LayoutParams scanParams;
@@ -201,6 +202,7 @@ public class OverlayService extends Service {
 
     private void toggleLockBox() {
         isBoxLocked = !isBoxLocked;
+        baselineCount = -1f; // Reset baseline when locking into final position
         if (isBoxLocked) {
             scanParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             scanBoxView.setVisibility(View.INVISIBLE);
@@ -260,6 +262,7 @@ public class OverlayService extends Service {
         if (imageReader != null) imageReader.close();
         captureWidth = curW;
         captureHeight = curH;
+        baselineCount = -1f;
         imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
         virtualDisplay = mediaProjection.createVirtualDisplay(
                 "IceBlockWatcher",
@@ -308,21 +311,28 @@ public class OverlayService extends Service {
                     int g = buffer.get(idx + 1) & 0xFF;
                     int b = buffer.get(idx + 2) & 0xFF;
 
-                    // Matches shaded, medium, and bright silver-grey/ice-blue Barrage cube pixels
-                    if (r > 125 && g > 130 && b > 135 && b >= (r - 5) && (b - r) < 65 && Math.abs(r - g) < 30) {
+                    // Bright silver-white Ice Barrage cube signature
+                    if (r > 165 && g > 170 && b > 175 && b >= r && (b - r) < 40 && Math.abs(r - g) < 20) {
                         icePixelCount++;
                     }
                 }
             }
 
+            // Initialize or smoothly adapt normal ground/character baseline
+            if (baselineCount < 0) {
+                baselineCount = icePixelCount;
+            }
+
+            int spike = Math.round(icePixelCount - baselineCount);
+
             if (!isBoxLocked) {
-                statusText.setText("WATCHING [" + icePixelCount + "]");
+                statusText.setText("BASE:" + Math.round(baselineCount) + " +" + Math.max(0, spike));
             } else {
                 statusText.setText("AUTO: WATCHING");
             }
 
-            // Trigger at 120+ matching ice pixels for 2 consecutive scans (~0.24s)
-            if (icePixelCount >= 120) {
+            // Only trigger on a sudden jump of +180 silver-white pixels above normal background
+            if (spike >= 180) {
                 consecutiveHits++;
                 if (consecutiveHits >= 2) {
                     consecutiveHits = 0;
@@ -330,6 +340,8 @@ public class OverlayService extends Service {
                 }
             } else {
                 consecutiveHits = 0;
+                // Gradually adapt baseline to moving terrain when not spiking
+                baselineCount = (baselineCount * 0.85f) + (icePixelCount * 0.15f);
             }
         } catch (Exception ignored) {
         } finally {
@@ -411,6 +423,7 @@ public class OverlayService extends Service {
             @Override
             public void onFinish() {
                 isFrozenOrImmune = false;
+                baselineCount = -1f;
                 statusText.setTextColor(Color.GREEN);
                 statusText.setText("AUTO: WATCHING");
             }
@@ -421,6 +434,7 @@ public class OverlayService extends Service {
         if (freezeTimer != null) freezeTimer.cancel();
         isFrozenOrImmune = false;
         consecutiveHits = 0;
+        baselineCount = -1f;
         statusText.setTextColor(Color.GREEN);
         statusText.setText("AUTO: WATCHING");
     }
