@@ -16,15 +16,18 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Locale;
 
 public class OverlayService extends Service {
     private WindowManager windowManager;
+    private FrameLayout wrapperView;
     private LinearLayout rootView;
     private TextView statusText, tbText;
     private CountDownTimer freezeTimer, tbTimer;
+    private float currentScale = 1.0f;
 
     @Override
     public void onCreate() {
@@ -46,21 +49,41 @@ public class OverlayService extends Service {
         params.x = 50;
         params.y = 200;
 
+        wrapperView = new FrameLayout(this);
+
         rootView = new LinearLayout(this);
         rootView.setOrientation(LinearLayout.VERTICAL);
         rootView.setBackgroundColor(Color.parseColor("#D9121212"));
         rootView.setPadding(16, 10, 16, 14);
+        rootView.setPivotX(0f);
+        rootView.setPivotY(0f);
 
+        // Top Bar: Drag + Resize (- / +) + Reset + Close
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView dragHandle = new TextView(this);
-        dragHandle.setText("⠿ DRAG   ");
+        dragHandle.setText("⠿ DRAG  ");
         dragHandle.setTextColor(Color.LTGRAY);
         dragHandle.setTextSize(11);
 
+        TextView shrinkBtn = new TextView(this);
+        shrinkBtn.setText(" [ - ] ");
+        shrinkBtn.setTextColor(Color.WHITE);
+        shrinkBtn.setTextSize(12);
+        shrinkBtn.setTypeface(null, Typeface.BOLD);
+        shrinkBtn.setOnClickListener(v -> changeScale(-0.15f));
+
+        TextView growBtn = new TextView(this);
+        growBtn.setText(" [ + ]  ");
+        growBtn.setTextColor(Color.WHITE);
+        growBtn.setTextSize(12);
+        growBtn.setTypeface(null, Typeface.BOLD);
+        growBtn.setOnClickListener(v -> changeScale(0.15f));
+
         TextView resetBtn = new TextView(this);
-        resetBtn.setText("RESET   ");
+        resetBtn.setText("RESET  ");
         resetBtn.setTextColor(Color.CYAN);
         resetBtn.setTextSize(11);
         resetBtn.setOnClickListener(v -> resetTimers());
@@ -72,10 +95,13 @@ public class OverlayService extends Service {
         closeBtn.setOnClickListener(v -> stopSelf());
 
         header.addView(dragHandle);
+        header.addView(shrinkBtn);
+        header.addView(growBtn);
         header.addView(resetBtn);
         header.addView(closeBtn);
         rootView.addView(header);
 
+        // Main Status Readout
         statusText = new TextView(this);
         statusText.setText("FREE TO MOVE");
         statusText.setTextColor(Color.GREEN);
@@ -83,12 +109,14 @@ public class OverlayService extends Service {
         statusText.setTypeface(null, Typeface.BOLD);
         rootView.addView(statusText);
 
+        // Self TB Readout
         tbText = new TextView(this);
         tbText.setText("TB: NONE");
         tbText.setTextColor(Color.LTGRAY);
         tbText.setTextSize(11);
         rootView.addView(tbText);
 
+        // Row 1: Common Freezes on You
         LinearLayout row1 = new LinearLayout(this);
         row1.addView(makeBtn("20s", v -> startSelfFreeze(20000)));
         row1.addView(makeBtn("15s", v -> startSelfFreeze(15000)));
@@ -96,12 +124,15 @@ public class OverlayService extends Service {
         row1.addView(makeBtn("7.2s", v -> startSelfFreeze(7200)));
         rootView.addView(row1);
 
+        // Row 2: Self Tele Block Timers
         LinearLayout row2 = new LinearLayout(this);
         row2.addView(makeBtn("TB 5m", v -> startTb(300000)));
         row2.addView(makeBtn("TB 2.5m", v -> startTb(150000)));
         rootView.addView(row2);
 
-        header.setOnTouchListener(new View.OnTouchListener() {
+        wrapperView.addView(rootView);
+
+        dragHandle.setOnTouchListener(new View.OnTouchListener() {
             private int initX, initY;
             private float touchX, touchY;
             @Override
@@ -116,14 +147,32 @@ public class OverlayService extends Service {
                     case MotionEvent.ACTION_MOVE:
                         params.x = initX + (int) (event.getRawX() - touchX);
                         params.y = initY + (int) (event.getRawY() - touchY);
-                        windowManager.updateViewLayout(rootView, params);
+                        windowManager.updateViewLayout(wrapperView, params);
                         return true;
                 }
                 return false;
             }
         });
 
-        windowManager.addView(rootView, params);
+        windowManager.addView(wrapperView, params);
+    }
+
+    private void changeScale(float delta) {
+        currentScale = Math.max(0.55f, Math.min(1.6f, currentScale + delta));
+        rootView.setScaleX(currentScale);
+        rootView.setScaleY(currentScale);
+
+        int scaledWidth = Math.round(rootView.getWidth() * currentScale);
+        int scaledHeight = Math.round(rootView.getHeight() * currentScale);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rootView.getLayoutParams();
+        lp.width = rootView.getWidth();
+        lp.height = rootView.getHeight();
+        rootView.setLayoutParams(lp);
+
+        WindowManager.LayoutParams winParams = (WindowManager.LayoutParams) wrapperView.getLayoutParams();
+        winParams.width = scaledWidth;
+        winParams.height = scaledHeight;
+        windowManager.updateViewLayout(wrapperView, winParams);
     }
 
     private Button makeBtn(String label, View.OnClickListener listener) {
@@ -211,7 +260,7 @@ public class OverlayService extends Service {
         super.onDestroy();
         if (freezeTimer != null) freezeTimer.cancel();
         if (tbTimer != null) tbTimer.cancel();
-        if (rootView != null) windowManager.removeView(rootView);
+        if (wrapperView != null) windowManager.removeView(wrapperView);
     }
 
     @Override
