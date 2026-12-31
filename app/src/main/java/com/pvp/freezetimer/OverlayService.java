@@ -1,44 +1,98 @@
 package com.pvp.freezetimer;
 
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.CountDownTimer;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.nio.ByteBuffer;
 import java.util.Locale;
 
 public class OverlayService extends Service {
     private WindowManager windowManager;
-    private FrameLayout wrapperView;
+    private FrameLayout wrapperView, scanBoxView;
     private LinearLayout rootView;
-    private TextView statusText, tbText;
-    private CountDownTimer freezeTimer, tbTimer;
+    private TextView statusText, lockBtn;
+    private CountDownTimer freezeTimer;
+    private Vibrator vibrator;
     private float currentScale = 1.0f;
+
+    private MediaProjection mediaProjection;
+    private VirtualDisplay virtualDisplay;
+    private ImageReader imageReader;
+    private Handler scanHandler;
+    private int screenWidth, screenHeight, screenDensity;
+    private boolean isFrozenOrImmune = false;
+    private boolean isBoxLocked = false;
+    private int consecutiveHits = 0;
+
+    private WindowManager.LayoutParams scanParams;
 
     @Override
     public void onCreate() {
         super.onCreate();
         startForegroundNotification();
+        setupVibrator();
+        scanHandler = new Handler(Looper.getMainLooper());
+        setupOverlayUI();
+    }
 
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && intent.hasExtra("data")) {
+            int resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED);
+            Intent data = intent.getParcelableExtra("data");
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            mediaProjection = mpm.getMediaProjection(resultCode, data);
+            if (mediaProjection != null) {
+                startScreenCapture();
+            }
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void setupOverlayUI() {
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        DisplayMetrics metrics = new DisplayMetrics();
+        windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        screenWidth = metrics.widthPixels;
+        screenHeight = metrics.heightPixels;
+        screenDensity = metrics.densityDpi;
+
         int layoutFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
 
+        // 1. Main Timer Pill
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -47,46 +101,51 @@ public class OverlayService extends Service {
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
         params.x = 50;
-        params.y = 200;
+        params.y = 120;
 
         wrapperView = new FrameLayout(this);
-
         rootView = new LinearLayout(this);
         rootView.setOrientation(LinearLayout.VERTICAL);
-        rootView.setBackgroundColor(Color.parseColor("#D9121212"));
-        rootView.setPadding(16, 10, 16, 14);
+        rootView.setBackgroundColor(Color.parseColor("#CC121212"));
+        rootView.setPadding(18, 10, 18, 14);
         rootView.setPivotX(0f);
         rootView.setPivotY(0f);
 
-        // Top Bar: Drag + Resize (- / +) + Reset + Close
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView dragHandle = new TextView(this);
-        dragHandle.setText("⠿ DRAG  ");
+        dragHandle.setText("⠿  ");
         dragHandle.setTextColor(Color.LTGRAY);
-        dragHandle.setTextSize(11);
+        dragHandle.setTextSize(13);
 
         TextView shrinkBtn = new TextView(this);
-        shrinkBtn.setText(" [ - ] ");
+        shrinkBtn.setText("[-] ");
         shrinkBtn.setTextColor(Color.WHITE);
         shrinkBtn.setTextSize(12);
         shrinkBtn.setTypeface(null, Typeface.BOLD);
         shrinkBtn.setOnClickListener(v -> changeScale(-0.15f));
 
         TextView growBtn = new TextView(this);
-        growBtn.setText(" [ + ]  ");
+        growBtn.setText("[+]  ");
         growBtn.setTextColor(Color.WHITE);
         growBtn.setTextSize(12);
         growBtn.setTypeface(null, Typeface.BOLD);
         growBtn.setOnClickListener(v -> changeScale(0.15f));
 
+        lockBtn = new TextView(this);
+        lockBtn.setText("LOCK  ");
+        lockBtn.setTextColor(Color.YELLOW);
+        lockBtn.setTextSize(11);
+        lockBtn.setTypeface(null, Typeface.BOLD);
+        lockBtn.setOnClickListener(v -> toggleLockBox());
+
         TextView resetBtn = new TextView(this);
-        resetBtn.setText("RESET  ");
+        resetBtn.setText("↺  ");
         resetBtn.setTextColor(Color.CYAN);
-        resetBtn.setTextSize(11);
-        resetBtn.setOnClickListener(v -> resetTimers());
+        resetBtn.setTextSize(13);
+        resetBtn.setOnClickListener(v -> resetTimer());
 
         TextView closeBtn = new TextView(this);
         closeBtn.setText("✕");
@@ -97,64 +156,178 @@ public class OverlayService extends Service {
         header.addView(dragHandle);
         header.addView(shrinkBtn);
         header.addView(growBtn);
+        header.addView(lockBtn);
         header.addView(resetBtn);
         header.addView(closeBtn);
         rootView.addView(header);
 
-        // Main Status Readout
         statusText = new TextView(this);
-        statusText.setText("FREE TO MOVE");
+        statusText.setText("AUTO: WATCHING");
         statusText.setTextColor(Color.GREEN);
         statusText.setTextSize(15);
         statusText.setTypeface(null, Typeface.BOLD);
+        statusText.setPadding(0, 6, 0, 2);
+        statusText.setOnClickListener(v -> startBarrageTimer());
         rootView.addView(statusText);
 
-        // Self TB Readout
-        tbText = new TextView(this);
-        tbText.setText("TB: NONE");
-        tbText.setTextColor(Color.LTGRAY);
-        tbText.setTextSize(11);
-        rootView.addView(tbText);
-
-        // Row 1: Common Freezes on You
-        LinearLayout row1 = new LinearLayout(this);
-        row1.addView(makeBtn("20s", v -> startSelfFreeze(20000)));
-        row1.addView(makeBtn("15s", v -> startSelfFreeze(15000)));
-        row1.addView(makeBtn("14.4s", v -> startSelfFreeze(14400)));
-        row1.addView(makeBtn("7.2s", v -> startSelfFreeze(7200)));
-        rootView.addView(row1);
-
-        // Row 2: Self Tele Block Timers
-        LinearLayout row2 = new LinearLayout(this);
-        row2.addView(makeBtn("TB 5m", v -> startTb(300000)));
-        row2.addView(makeBtn("TB 2.5m", v -> startTb(150000)));
-        rootView.addView(row2);
-
         wrapperView.addView(rootView);
+        attachDrag(dragHandle, wrapperView, params);
+        windowManager.addView(wrapperView, params);
 
-        dragHandle.setOnTouchListener(new View.OnTouchListener() {
+        // 2. Center Character Scan Box (110x110 px centered on screen)
+        int boxSize = 110;
+        scanParams = new WindowManager.LayoutParams(
+                boxSize,
+                boxSize,
+                layoutFlag,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+        scanParams.gravity = Gravity.TOP | Gravity.START;
+        scanParams.x = (screenWidth / 2) - (boxSize / 2);
+        scanParams.y = (screenHeight / 2) - (boxSize / 2);
+
+        scanBoxView = new FrameLayout(this);
+        GradientDrawable border = new GradientDrawable();
+        border.setColor(Color.parseColor("#2200FFFF"));
+        border.setStroke(3, Color.parseColor("#AA00FFFF"));
+        scanBoxView.setBackground(border);
+
+        attachDrag(scanBoxView, scanBoxView, scanParams);
+        windowManager.addView(scanBoxView, scanParams);
+    }
+
+    private void toggleLockBox() {
+        isBoxLocked = !isBoxLocked;
+        if (isBoxLocked) {
+            scanParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            scanBoxView.setVisibility(View.INVISIBLE);
+            lockBtn.setText("EDIT  ");
+            lockBtn.setTextColor(Color.LTGRAY);
+        } else {
+            scanParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            scanBoxView.setVisibility(View.VISIBLE);
+            lockBtn.setText("LOCK  ");
+            lockBtn.setTextColor(Color.YELLOW);
+        }
+        windowManager.updateViewLayout(scanBoxView, scanParams);
+    }
+
+    private void attachDrag(View handle, View targetView, WindowManager.LayoutParams lp) {
+        handle.setOnTouchListener(new View.OnTouchListener() {
             private int initX, initY;
             private float touchX, touchY;
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getAction()) {
                     case MotionEvent.ACTION_DOWN:
-                        initX = params.x;
-                        initY = params.y;
+                        initX = lp.x;
+                        initY = lp.y;
                         touchX = event.getRawX();
                         touchY = event.getRawY();
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        params.x = initX + (int) (event.getRawX() - touchX);
-                        params.y = initY + (int) (event.getRawY() - touchY);
-                        windowManager.updateViewLayout(wrapperView, params);
+                        lp.x = Math.max(0, Math.min(screenWidth - targetView.getWidth(), initX + (int) (event.getRawX() - touchX)));
+                        lp.y = Math.max(0, Math.min(screenHeight - targetView.getHeight(), initY + (int) (event.getRawY() - touchY)));
+                        windowManager.updateViewLayout(targetView, lp);
                         return true;
                 }
                 return false;
             }
         });
+    }
 
-        windowManager.addView(wrapperView, params);
+    private void startScreenCapture() {
+        imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2);
+        virtualDisplay = mediaProjection.createVirtualDisplay(
+                "IceBlockWatcher",
+                screenWidth, screenHeight, screenDensity,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.getSurface(), null, null);
+        scanHandler.postDelayed(scanRunnable, 300);
+    }
+
+    private final Runnable scanRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFrozenOrImmune && imageReader != null) {
+                detectIcePixels();
+            }
+            scanHandler.postDelayed(this, 120);
+        }
+    };
+
+    private void detectIcePixels() {
+        Image image = null;
+        try {
+            image = imageReader.acquireLatestImage();
+            if (image == null) return;
+
+            Image.Plane[] planes = image.getPlanes();
+            ByteBuffer buffer = planes[0].getBuffer();
+            int pixelStride = planes[0].getPixelStride();
+            int rowStride = planes[0].getRowStride();
+
+            int startX = Math.max(0, Math.min(screenWidth - 110, scanParams.x));
+            int startY = Math.max(0, Math.min(screenHeight - 110, scanParams.y));
+            int endX = startX + 110;
+            int endY = startY + 110;
+
+            int icePixelCount = 0;
+            for (int y = startY; y < endY; y += 2) {
+                int rowOffset = y * rowStride;
+                for (int x = startX; x < endX; x += 2) {
+                    int idx = rowOffset + (x * pixelStride);
+                    int r = buffer.get(idx) & 0xFF;
+                    int g = buffer.get(idx + 1) & 0xFF;
+                    int b = buffer.get(idx + 2) & 0xFF;
+
+                    if (b > 215 && g > 175 && r < 120 && (b - r) > 120) {
+                        icePixelCount++;
+                    }
+                }
+            }
+
+            if (icePixelCount > 320) {
+                consecutiveHits++;
+                if (consecutiveHits >= 2) {
+                    consecutiveHits = 0;
+                    startBarrageTimer();
+                }
+            } else {
+                consecutiveHits = 0;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (image != null) image.close();
+        }
+    }
+
+    private void setupVibrator() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            if (vm != null) vibrator = vm.getDefaultVibrator();
+        } else {
+            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        }
+    }
+
+    private void buzzTap() {
+        if (vibrator == null || !vibrator.hasVibrator()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE));
+        } else {
+            vibrator.vibrate(45);
+        }
+    }
+
+    private void buzzUnfreeze() {
+        if (vibrator == null || !vibrator.hasVibrator()) return;
+        long[] pattern = {0, 140, 70, 140};
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1));
+        } else {
+            vibrator.vibrate(pattern, -1);
+        }
     }
 
     private void changeScale(float delta) {
@@ -175,94 +348,78 @@ public class OverlayService extends Service {
         windowManager.updateViewLayout(wrapperView, winParams);
     }
 
-    private Button makeBtn(String label, View.OnClickListener listener) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(10);
-        b.setPadding(10, 4, 10, 4);
-        b.setMinimumWidth(0);
-        b.setMinimumHeight(0);
-        b.setOnClickListener(listener);
-        return b;
-    }
-
-    private void startSelfFreeze(long durationMs) {
+    private void startBarrageTimer() {
         if (freezeTimer != null) freezeTimer.cancel();
+        isFrozenOrImmune = true;
+        buzzTap();
         statusText.setTextColor(Color.parseColor("#FF4444"));
-        freezeTimer = new CountDownTimer(durationMs, 100) {
+        freezeTimer = new CountDownTimer(20000, 100) {
             @Override
             public void onTick(long ms) {
                 statusText.setText(String.format(Locale.US, "FROZEN: %.1fs", ms / 1000.0));
             }
             @Override
             public void onFinish() {
-                startSelfImmunity();
+                buzzUnfreeze();
+                startImmunityTimer();
             }
         }.start();
     }
 
-    private void startSelfImmunity() {
+    private void startImmunityTimer() {
         statusText.setTextColor(Color.parseColor("#00FF88"));
         freezeTimer = new CountDownTimer(3000, 100) {
             @Override
             public void onTick(long ms) {
-                statusText.setText(String.format(Locale.US, "MOVE! IMMUNE: %.1fs", ms / 1000.0));
+                statusText.setText(String.format(Locale.US, "MOVE: %.1fs", ms / 1000.0));
             }
             @Override
             public void onFinish() {
+                isFrozenOrImmune = false;
                 statusText.setTextColor(Color.GREEN);
-                statusText.setText("FREE TO MOVE");
+                statusText.setText("AUTO: WATCHING");
             }
         }.start();
     }
 
-    private void startTb(long durationMs) {
-        if (tbTimer != null) tbTimer.cancel();
-        tbText.setTextColor(Color.YELLOW);
-        tbTimer = new CountDownTimer(durationMs, 1000) {
-            @Override
-            public void onTick(long ms) {
-                long sec = ms / 1000;
-                tbText.setText(String.format(Locale.US, "TB: %d:%02d", sec / 60, sec % 60));
-            }
-            @Override
-            public void onFinish() {
-                tbText.setTextColor(Color.GREEN);
-                tbText.setText("TB: CLEARED");
-            }
-        }.start();
-    }
-
-    private void resetTimers() {
+    private void resetTimer() {
         if (freezeTimer != null) freezeTimer.cancel();
-        if (tbTimer != null) tbTimer.cancel();
+        isFrozenOrImmune = false;
+        consecutiveHits = 0;
         statusText.setTextColor(Color.GREEN);
-        statusText.setText("FREE TO MOVE");
-        tbText.setTextColor(Color.LTGRAY);
-        tbText.setText("TB: NONE");
+        statusText.setText("AUTO: WATCHING");
     }
 
     private void startForegroundNotification() {
         String channelId = "pvp_overlay_channel";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(channelId, "Self Freeze Timer", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel ch = new NotificationChannel(channelId, "Auto Barrage Timer", NotificationManager.IMPORTANCE_LOW);
             getSystemService(NotificationManager.class).createNotificationChannel(ch);
             Notification notif = new Notification.Builder(this, channelId)
-                    .setContentTitle("Self Freeze Timer Active")
+                    .setContentTitle("Auto 20s Barrage Watcher Active")
                     .setSmallIcon(android.R.drawable.ic_dialog_info)
                     .build();
-            startForeground(1, notif);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } else {
+                startForeground(1, notif);
+            }
         }
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
+        if (scanHandler != null) scanHandler.removeCallbacks(scanRunnable);
         if (freezeTimer != null) freezeTimer.cancel();
-        if (tbTimer != null) tbTimer.cancel();
+        if (virtualDisplay != null) virtualDisplay.release();
+        if (imageReader != null) imageReader.close();
+        if (mediaProjection != null) mediaProjection.stop();
         if (wrapperView != null) windowManager.removeView(wrapperView);
+        if (scanBoxView != null) windowManager.removeView(scanBoxView);
     }
 
     @Override
     public IBinder onBind(Intent intent) { return null; }
 }
+
