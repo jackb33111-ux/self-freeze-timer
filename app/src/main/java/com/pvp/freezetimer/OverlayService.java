@@ -50,11 +50,12 @@ public class OverlayService extends Service {
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
     private Handler scanHandler;
-    private int screenWidth, screenHeight, screenDensity;
+    private int captureWidth, captureHeight, screenDensity;
     private boolean isFrozenOrImmune = false;
     private boolean isBoxLocked = false;
     private int consecutiveHits = 0;
 
+    private static final int BOX_SIZE = 220;
     private WindowManager.LayoutParams scanParams;
 
     @Override
@@ -80,12 +81,15 @@ public class OverlayService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void setupOverlayUI() {
-        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+    private DisplayMetrics getCurrentMetrics() {
         DisplayMetrics metrics = new DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
-        screenWidth = metrics.widthPixels;
-        screenHeight = metrics.heightPixels;
+        return metrics;
+    }
+
+    private void setupOverlayUI() {
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        DisplayMetrics metrics = getCurrentMetrics();
         screenDensity = metrics.densityDpi;
 
         int layoutFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -101,7 +105,7 @@ public class OverlayService extends Service {
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
         params.x = 50;
-        params.y = 120;
+        params.y = 80;
 
         wrapperView = new FrameLayout(this);
         rootView = new LinearLayout(this);
@@ -174,22 +178,21 @@ public class OverlayService extends Service {
         attachDrag(dragHandle, wrapperView, params);
         windowManager.addView(wrapperView, params);
 
-        // 2. Center Character Scan Box (110x110 px centered on screen)
-        int boxSize = 110;
+        // 2. Bigger Character Scan Box (220x220 px)
         scanParams = new WindowManager.LayoutParams(
-                boxSize,
-                boxSize,
+                BOX_SIZE,
+                BOX_SIZE,
                 layoutFlag,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         scanParams.gravity = Gravity.TOP | Gravity.START;
-        scanParams.x = (screenWidth / 2) - (boxSize / 2);
-        scanParams.y = (screenHeight / 2) - (boxSize / 2);
+        scanParams.x = (metrics.widthPixels / 2) - (BOX_SIZE / 2);
+        scanParams.y = (metrics.heightPixels / 2) - (BOX_SIZE / 2);
 
         scanBoxView = new FrameLayout(this);
         GradientDrawable border = new GradientDrawable();
         border.setColor(Color.parseColor("#2200FFFF"));
-        border.setStroke(3, Color.parseColor("#AA00FFFF"));
+        border.setStroke(4, Color.parseColor("#AA00FFFF"));
         scanBoxView.setBackground(border);
 
         attachDrag(scanBoxView, scanBoxView, scanParams);
@@ -218,6 +221,7 @@ public class OverlayService extends Service {
             private float touchX, touchY;
             @Override
             public boolean onTouch(View v, MotionEvent event) {
+                DisplayMetrics m = getCurrentMetrics();
                 switch (event.getAction()) {
                     case MotionEvent.ACTION_DOWN:
                         initX = lp.x;
@@ -226,8 +230,10 @@ public class OverlayService extends Service {
                         touchY = event.getRawY();
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        lp.x = Math.max(0, Math.min(screenWidth - targetView.getWidth(), initX + (int) (event.getRawX() - touchX)));
-                        lp.y = Math.max(0, Math.min(screenHeight - targetView.getHeight(), initY + (int) (event.getRawY() - touchY)));
+                        int maxW = Math.max(0, m.widthPixels - targetView.getWidth());
+                        int maxH = Math.max(0, m.heightPixels - targetView.getHeight());
+                        lp.x = Math.max(0, Math.min(maxW, initX + (int) (event.getRawX() - touchX)));
+                        lp.y = Math.max(0, Math.min(maxH, initY + (int) (event.getRawY() - touchY)));
                         windowManager.updateViewLayout(targetView, lp);
                         return true;
                 }
@@ -237,20 +243,41 @@ public class OverlayService extends Service {
     }
 
     private void startScreenCapture() {
-        imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2);
+        DisplayMetrics m = getCurrentMetrics();
+        captureWidth = m.widthPixels;
+        captureHeight = m.heightPixels;
+        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
         virtualDisplay = mediaProjection.createVirtualDisplay(
                 "IceBlockWatcher",
-                screenWidth, screenHeight, screenDensity,
+                captureWidth, captureHeight, screenDensity,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 imageReader.getSurface(), null, null);
         scanHandler.postDelayed(scanRunnable, 300);
     }
 
+    private void rebuildCaptureIfRotated(int curW, int curH) {
+        if (virtualDisplay != null) virtualDisplay.release();
+        if (imageReader != null) imageReader.close();
+        captureWidth = curW;
+        captureHeight = curH;
+        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
+        virtualDisplay = mediaProjection.createVirtualDisplay(
+                "IceBlockWatcher",
+                captureWidth, captureHeight, screenDensity,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.getSurface(), null, null);
+    }
+
     private final Runnable scanRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!isFrozenOrImmune && imageReader != null) {
-                detectIcePixels();
+            if (!isFrozenOrImmune && imageReader != null && mediaProjection != null) {
+                DisplayMetrics m = getCurrentMetrics();
+                if (m.widthPixels != captureWidth || m.heightPixels != captureHeight) {
+                    rebuildCaptureIfRotated(m.widthPixels, m.heightPixels);
+                } else {
+                    detectIcePixels();
+                }
             }
             scanHandler.postDelayed(this, 120);
         }
@@ -267,15 +294,16 @@ public class OverlayService extends Service {
             int pixelStride = planes[0].getPixelStride();
             int rowStride = planes[0].getRowStride();
 
-            int startX = Math.max(0, Math.min(screenWidth - 110, scanParams.x));
-            int startY = Math.max(0, Math.min(screenHeight - 110, scanParams.y));
-            int endX = startX + 110;
-            int endY = startY + 110;
+            int startX = Math.max(0, Math.min(captureWidth - BOX_SIZE, scanParams.x));
+            int startY = Math.max(0, Math.min(captureHeight - BOX_SIZE, scanParams.y));
+            int endX = startX + BOX_SIZE;
+            int endY = startY + BOX_SIZE;
 
             int icePixelCount = 0;
-            for (int y = startY; y < endY; y += 2) {
+            // Sample every 3rd pixel inside the 220x220 box (~5,300 samples)
+            for (int y = startY; y < endY; y += 3) {
                 int rowOffset = y * rowStride;
-                for (int x = startX; x < endX; x += 2) {
+                for (int x = startX; x < endX; x += 3) {
                     int idx = rowOffset + (x * pixelStride);
                     int r = buffer.get(idx) & 0xFF;
                     int g = buffer.get(idx + 1) & 0xFF;
@@ -287,7 +315,7 @@ public class OverlayService extends Service {
                 }
             }
 
-            if (icePixelCount > 320) {
+            if (icePixelCount > 450) {
                 consecutiveHits++;
                 if (consecutiveHits >= 2) {
                     consecutiveHits = 0;
@@ -422,4 +450,3 @@ public class OverlayService extends Service {
     @Override
     public IBinder onBind(Intent intent) { return null; }
 }
-
