@@ -308,8 +308,8 @@ public class OverlayService extends Service {
                     int g = buffer.get(idx + 1) & 0xFF;
                     int b = buffer.get(idx + 2) & 0xFF;
 
-                    // Matches cool silver-white / pale grey OSRS Ice Barrage block (b >= r, neutral tint)
-                    if (r > 165 && g > 170 && b > 175 && b >= r && (b - r) < 35 && Math.abs(r - g) < 20) {
+                    // Matches shaded, medium, and bright silver-grey/ice-blue Barrage cube pixels
+                    if (r > 125 && g > 130 && b > 135 && b >= (r - 5) && (b - r) < 65 && Math.abs(r - g) < 30) {
                         icePixelCount++;
                     }
                 }
@@ -321,8 +321,8 @@ public class OverlayService extends Service {
                 statusText.setText("AUTO: WATCHING");
             }
 
-            // Trigger when a solid ice block fills a good portion of the scan box
-            if (icePixelCount >= 350) {
+            // Trigger at 120+ matching ice pixels for 2 consecutive scans (~0.24s)
+            if (icePixelCount >= 120) {
                 consecutiveHits++;
                 if (consecutiveHits >= 2) {
                     consecutiveHits = 0;
