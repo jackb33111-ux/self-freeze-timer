@@ -1,8 +1,10 @@
 package com.pvp.freezetimer;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
@@ -14,9 +16,19 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 
 public class MainActivity extends AppCompatActivity {
     private MediaProjectionManager projectionManager;
+
+    private final ActivityResultLauncher<String> audioPermLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), isGranted -> {
+                if (isGranted) {
+                    launchProjection();
+                } else {
+                    Toast.makeText(this, "Audio permission required to hear freeze casts", Toast.LENGTH_LONG).show();
+                }
+            });
 
     private final ActivityResultLauncher<Intent> screenCaptureLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -31,7 +43,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                     moveTaskToBack(true);
                 } else {
-                    Toast.makeText(this, "Screen capture permission required", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Screen & audio capture permission required", Toast.LENGTH_SHORT).show();
                 }
             });
 
@@ -45,7 +57,7 @@ public class MainActivity extends AppCompatActivity {
         layout.setPadding(60, 120, 60, 60);
 
         Button startBtn = new Button(this);
-        startBtn.setText("Start Auto 20s Barrage Timer");
+        startBtn.setText("Start Auto Tick-Synced Freeze Timer");
         startBtn.setOnClickListener(v -> checkPermissionsAndStart());
 
         Button stopBtn = new Button(this);
@@ -64,6 +76,15 @@ public class MainActivity extends AppCompatActivity {
                     Uri.parse("package:" + getPackageName())));
             return;
         }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO);
+            return;
+        }
+        launchProjection();
+    }
+
+    private void launchProjection() {
         screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent());
     }
 }
